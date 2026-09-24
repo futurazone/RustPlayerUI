@@ -274,9 +274,14 @@ fn main() -> Result<(), slint::PlatformError> {
             }
 
             // 6. Procesamiento de imágenes asíncronas (limitado a 4 por frame para evitar micro-stutter)
+            // Durante el gesto se sube solo 1/frame para no robar tiempo al swiper;
+            // en reposo se mantiene 4/frame para rellenar la caché rápido.
             let mut loaded_any = false;
             let mut uploaded_count = 0;
             let mut player_cover_update: Option<Image> = None;
+            let swiper_moving = state.interaction.swiper.borrow().is_moving
+                || state.interaction.touch.borrow().active;
+            let upload_budget: usize = if swiper_moving { 1 } else { 4 };
 
             while let Ok((path, width, height, pixels)) = img_rx.try_recv() {
                 log::info!("Image: Received loaded pixels for {}", path);
@@ -326,7 +331,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 loaded_any = true;
                 uploaded_count += 1;
-                if uploaded_count >= 4 {
+                if uploaded_count >= upload_budget {
                     break;
                 }
             }
@@ -507,17 +512,21 @@ fn main() -> Result<(), slint::PlatformError> {
             }
 
             // 11. Preload window shift check (después de la física)
+            // Renovación fina: cada paso solo encola los bordes nuevos con
+            // prioridad, en vez de re-encolar 101 paths de golpe.
             {
                 let current_center = state.interaction.swiper.borrow().lib_offset + CENTER_INDEX;
                 let window_center = *state.library.preload_window_center.borrow();
                 if (current_center - window_center).abs() > WINDOW_SHIFT_THRESHOLD {
+                    let old_center = window_center;
                     let new_center = current_center;
                     *state.library.preload_window_center.borrow_mut() = new_center;
                     if let (Ok(mut img_s), Ok(mode)) = (
                         state.library.image_state.try_borrow_mut(),
                         state.library.current_mode.try_borrow(),
                     ) {
-                        ui_utils::enqueue_preload_range(
+                        ui_utils::enqueue_new_edges(
+                            old_center,
                             new_center,
                             PRELOAD_WINDOW_HALF,
                             &mode,

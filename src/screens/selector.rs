@@ -98,11 +98,12 @@ pub fn handle_touch_up(
             } else {
                 log::info!("Interaccion: TAP Portada Lateral ({}) -> Snapping", slot);
                 if let Ok(mut mut_s) = state.interaction.swiper.try_borrow_mut() {
-                    // Tap lateral: avanzar un único slot en la dirección del toque
-                    // para que centrar la siguiente portada sea consistente.
+                    // Tap lateral: avanzar un único slot en la dirección del toque.
+                    // Normaliza el offset residual para caer siempre centrado,
+                    // aunque se toque a medio slot de un gesto anterior.
                     let step = if slot > 0 { 1.0 } else { -1.0 };
-                    let target_snap = step * s_spacing;
-                    mut_s.snap_target = mut_s.offset_x + target_snap;
+                    let base_slot = (mut_s.offset_x / s_spacing).round();
+                    mut_s.snap_target = (base_slot + step) * s_spacing;
                     mut_s.is_moving = true;
                     mut_s.velocity = 0.0;
                 }

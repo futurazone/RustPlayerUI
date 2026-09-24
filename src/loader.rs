@@ -66,6 +66,12 @@ impl ImageLoader {
         self.queue.lock().unwrap().push_back(path);
     }
 
+    /// Enqueue with priority (front) for hot neighbours (visible slots).
+    /// Workers pop from front, so this jumps ahead of background preload.
+    pub fn enqueue_front(&self, path: String) {
+        self.queue.lock().unwrap().push_front(path);
+    }
+
     /// Enqueue multiple paths in FIFO order.
     pub fn enqueue_batch<I>(&self, paths: I)
     where

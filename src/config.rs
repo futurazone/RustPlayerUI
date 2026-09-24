@@ -52,7 +52,7 @@ pub const SHUTDOWN_AUTO_HIDE_SECS: u64 = 8;
 
 // Preload sliding window (Cyclic)
 pub const PRELOAD_WINDOW_HALF: i32 = 50;        // 50 a cada lado → ~101 covers en caché
-pub const WINDOW_SHIFT_THRESHOLD: i32 = 25;      // 25 pasos de swipe → shift window
+pub const WINDOW_SHIFT_THRESHOLD: i32 = 1;      // renovación fina: cada paso renueva bordes
 
 // Swiper slots configuration
 pub const VISIBLE_SLOTS: i32 = 9;

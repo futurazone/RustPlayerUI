@@ -47,7 +47,9 @@ impl SlintItemConverter for api::Album {
             } else {
                 if !img_state.loading.contains(path) {
                     img_state.loading.insert(path.clone());
-                    loader.enqueue(path.clone());
+                    // Slot visible: prioridad (front) para que el vecino
+                    // no quede detrás del preload de fondo.
+                    loader.enqueue_front(path.clone());
                 }
                 Image::default()
             }
@@ -88,7 +90,8 @@ impl SlintItemConverter for api::Playlist {
             } else {
                 if !img_state.loading.contains(&path) {
                     img_state.loading.insert(path.clone());
-                    loader.enqueue(path.clone());
+                    // Slot visible: prioridad (front).
+                    loader.enqueue_front(path.clone());
                 }
                 Image::default()
             }
@@ -143,7 +146,57 @@ pub fn get_item_slint(
     }
 }
 
-/// Encola todas las portadas en el rango `[center - half, center + half]`.
+/// Resuelve la ruta de portada para un índice absoluto (cíclico).
+fn cover_path_for_abs_idx(
+    mode: &api::BrowserMode,
+    albums: &[api::Album],
+    playlists: &[api::Playlist],
+    abs_idx: i32,
+) -> Option<String> {
+    if *mode == api::BrowserMode::Albums {
+        let n = albums.len() as i32;
+        if n > 0 {
+            let album = &albums[abs_idx.rem_euclid(n) as usize];
+            album.cover_thumb.as_ref().or(album.cover.as_ref()).cloned()
+        } else {
+            None
+        }
+    } else {
+        let n = playlists.len() as i32;
+        if n > 0 {
+            let pl = &playlists[abs_idx.rem_euclid(n) as usize];
+            pl.id.as_ref().map(|id| format!("../data/playlists/covers/cover_{}.jpg", id))
+        } else {
+            None
+        }
+    }
+}
+
+/// Encola un único índice absoluto, con opción de prioridad (front).
+pub fn enqueue_single_abs_idx(
+    abs_idx: i32,
+    mode: &api::BrowserMode,
+    albums: &[api::Album],
+    playlists: &[api::Playlist],
+    img_state: &mut ImageState,
+    loader: &Arc<ImageLoader>,
+    priority: bool,
+) {
+    if let Some(path) = cover_path_for_abs_idx(mode, albums, playlists, abs_idx) {
+        if !img_state.cache.contains_key(&path) && !img_state.loading.contains(&path) {
+            img_state.loading.insert(path.clone());
+            if priority {
+                loader.enqueue_front(path);
+            } else {
+                loader.enqueue(path);
+            }
+        }
+    }
+}
+
+/// Encola todas las portadas en el rango `[center - half, center + half]`,
+/// en orden de anillos expansivos (0, ±1, ±2...) para que los vecinos
+/// visibles entren primero en la cola FIFO y no queden detrás de 50 decodes.
 pub fn enqueue_preload_range(
     center: i32,
     half: i32,
@@ -153,31 +206,33 @@ pub fn enqueue_preload_range(
     img_state: &mut ImageState,
     loader: &Arc<ImageLoader>,
 ) {
-    let start = center - half;
-    let end = center + half;
-    for abs_idx in start..=end {
-        let path = if *mode == api::BrowserMode::Albums {
-            let n = albums.len() as i32;
-            if n > 0 {
-                let album = &albums[abs_idx.rem_euclid(n) as usize];
-                album.cover_thumb.as_ref().or(album.cover.as_ref()).cloned()
-            } else {
-                None
-            }
-        } else {
-            let n = playlists.len() as i32;
-            if n > 0 {
-                let pl = &playlists[abs_idx.rem_euclid(n) as usize];
-                pl.id.as_ref().map(|id| format!("../data/playlists/covers/cover_{}.jpg", id))
-            } else {
-                None
-            }
-        };
-        if let Some(path) = path {
-            if !img_state.cache.contains_key(&path) && !img_state.loading.contains(&path) {
-                img_state.loading.insert(path.clone());
-                loader.enqueue(path.clone());
-            }
+    for d in 0..=half {
+        let offsets = if d == 0 { vec![0] } else { vec![-d, d] };
+        for off in offsets {
+            enqueue_single_abs_idx(center + off, mode, albums, playlists, img_state, loader, false);
+        }
+    }
+}
+
+/// Renueva la ventana tras moverse: solo encola los bordes recién expuestos,
+/// con prioridad (front), en vez de re-encolar 101 paths de golpe.
+pub fn enqueue_new_edges(
+    old_center: i32,
+    new_center: i32,
+    half: i32,
+    mode: &api::BrowserMode,
+    albums: &[api::Album],
+    playlists: &[api::Playlist],
+    img_state: &mut ImageState,
+    loader: &Arc<ImageLoader>,
+) {
+    if new_center > old_center {
+        for c in (old_center + half + 1)..=(new_center + half) {
+            enqueue_single_abs_idx(c, mode, albums, playlists, img_state, loader, true);
+        }
+    } else if new_center < old_center {
+        for c in ((new_center - half)..=(old_center - half - 1)).rev() {
+            enqueue_single_abs_idx(c, mode, albums, playlists, img_state, loader, true);
         }
     }
 }

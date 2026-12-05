@@ -1,0 +1,47 @@
+CHECKLIST OBLIGATORIA AL TERMINAR UN CAMBIO (compilar + desplegar + GitHub)
+================================================================================
+
+1. Compilar en el Mac:
+   cargo build --release --target armv7-unknown-linux-gnueabihf
+
+2. Parar la UI en la Pi:
+   ssh javi@stallpi "sudo systemctl stop music-player-ui.service"
+
+3. Copiar el ejecutable:
+   scp target/armv7-unknown-linux-gnueabihf/release/ui javi@stallpi:player/ui/
+
+4. Arrancar la UI:
+   ssh javi@stallpi "sudo systemctl start music-player-ui.service"
+
+5. Comprobar que sigue activa:
+   ssh javi@stallpi "systemctl is-active music-player-ui.service; journalctl -u music-player-ui.service -n 30 --no-pager"
+
+6. Subir a GitHub:
+   git add -A
+   git commit -m "descripcion del cambio"
+   git push origin HEAD
+
+
+COMANDOS SUELTOS
+----------------
+
+MAC:
+COMPILAR:
+cargo build --release --target armv7-unknown-linux-gnueabihf
+
+COPIAR A LA PI:
+scp target/armv7-unknown-linux-gnueabihf/release/ui javi@stallpi:player/ui/
+
+EN LA PI:
+CONECTAR:
+ssh javi@stallpi
+
+PARAR SERVICIO UI:
+sudo systemctl stop music-player-ui.service
+
+ARRANCAR:
+sudo systemctl start music-player-ui.service
+
+LOG:
+ULTIMOS 50: sudo journalctl -u music-player-ui.service -n 50 --no-pager
+CONSTANTE: sudo journalctl -u music-player-ui.service -n 50 -f

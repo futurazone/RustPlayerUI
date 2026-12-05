@@ -5,7 +5,7 @@
 
 use crate::api;
 use crate::loader::ImageLoader;
-use slint::Image;
+use slint::{Image, Model};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -243,6 +243,7 @@ pub fn cleanup_cache(
     mode: &api::BrowserMode,
     albums: &[api::Album],
     playlists: &[api::Playlist],
+    keep_extra: &[String],
 ) {
     use crate::config::PRELOAD_WINDOW_HALF;
     let margin = 10;
@@ -269,6 +270,10 @@ pub fn cleanup_cache(
                 }
             }
         }
+    }
+
+    for path in keep_extra {
+        keep_paths.insert(path.clone());
     }
 
     let before = img_state.cache.len();
@@ -319,6 +324,42 @@ pub fn find_slot_for_cover_path(
 
 pub fn go_to_selector(ui: &crate::AppWindow) {
     ui.set_current_screen(crate::ScreenState::Selector);
+}
+
+/// Reconstruye los slots visibles del selector con las portadas ya cacheadas.
+/// Se usa al despertar del modo espera para no mostrar huecos vacíos.
+pub fn refresh_visible_models(state: &crate::app::state::AppState, ui: &crate::AppWindow) {
+    let Ok(mut img_s) = state.library.image_state.try_borrow_mut() else {
+        return;
+    };
+    let Ok(mode) = state.library.current_mode.try_borrow() else {
+        return;
+    };
+    let lib_offset = state.interaction.swiper.borrow().lib_offset;
+    let albums = state.library.albums.borrow();
+    let playlists = state.library.playlists.borrow();
+
+    for i in 0..crate::config::VISIBLE_SLOTS {
+        let data = get_item_slint(
+            &mode,
+            &albums,
+            &playlists,
+            &mut img_s,
+            &state.library.loader,
+            lib_offset + i,
+        );
+        state.library.model.set_row_data(i as usize, data);
+    }
+
+    if let Some(center) = state
+        .library
+        .model
+        .row_data(crate::config::CENTER_INDEX as usize)
+    {
+        if center.cover.size().width > 0 {
+            ui.set_bg_cover(center.cover);
+        }
+    }
 }
 
 pub fn open_track_picker(ui: &crate::AppWindow) {

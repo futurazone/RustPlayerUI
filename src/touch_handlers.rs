@@ -19,7 +19,7 @@ use crate::config::*;
 use crate::touch::transform_touch;
 use crate::ui_utils::go_to_selector;
 use crate::warp;
-use crate::{AppWindow, ScreenState, TrackData};
+use crate::{standby, AppWindow, ScreenState, TrackData};
 use crate::screens;
 
 /// Registra los handlers de touch globales en la UI.
@@ -59,6 +59,16 @@ fn resolve_alphabet_char(x: f32) -> char {
 
 fn handle_touch_down(state: &AppState, ui_weak: &slint::Weak<AppWindow>, raw_x: f32, raw_y: f32) {
     *state.interaction.last_interaction.borrow_mut() = Instant::now();
+
+    // En home/standby el primer toque solo despierta (no ejecuta la acción,
+    // para evitar pulsaciones accidentales sobre la pantalla de inicio).
+    if standby::is_standby(state) {
+        if let Some(ui) = ui_weak.upgrade() {
+            standby::wake(state, &ui, standby::WakeSource::Touch);
+        }
+        return;
+    }
+
     let (x, y) = transform_touch(raw_x, raw_y);
     log::info!("Touch DOWN: Raw({:.1}, {:.1}) -> Transformed({:.1}, {:.1})", raw_x, raw_y, x, y);
     let mut ts = state.interaction.touch.borrow_mut();
@@ -135,6 +145,10 @@ fn handle_touch_move(
     raw_y: f32,
 ) {
     *state.interaction.last_interaction.borrow_mut() = Instant::now();
+    if standby::is_standby(state) {
+        return;
+    }
+
     let now = Instant::now();
     let mut ts = state.interaction.touch.borrow_mut();
     if !ts.active {
@@ -201,6 +215,9 @@ fn handle_touch_move(
 
 fn handle_touch_up(state: &AppState, ui_weak: &slint::Weak<AppWindow>, raw_x: f32, raw_y: f32) {
     *state.interaction.last_interaction.borrow_mut() = Instant::now();
+    if standby::is_standby(state) {
+        return;
+    }
 
     let (drag, _duration, fired, start_x, start_y, start_off_x, x, y, _is_alphabet, shutdown_was_visible) = {
         let mut ts = state.interaction.touch.borrow_mut();

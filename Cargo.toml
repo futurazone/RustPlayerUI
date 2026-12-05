@@ -14,3 +14,7 @@ image = "0.25.10"
 
 [build-dependencies]
 slint-build = "1.15.1"
+
+# GPIO solo en la Pi (en macOS se compila un stub sin GPIO).
+[target.'cfg(target_os = "linux")'.dependencies]
+rppal = "0.14"

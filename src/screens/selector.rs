@@ -51,50 +51,7 @@ pub fn handle_touch_up(
 
         if y >= ALBUM_TAP_Y_MIN && y <= ALBUM_TAP_Y_MAX {
             if slot == 0 {
-                // Reproducción del elemento CENTRAL
-                let mode = *state.library.current_mode.borrow();
-                let target_idx = state.interaction.swiper.borrow().lib_offset + CENTER_INDEX;
-                let api = state.api_url.clone();
-
-                if let Some(item_data) = state.library.model.row_data(CENTER_INDEX as usize) {
-                    log::info!("Player: Navigation to Center Item ({:?})", mode);
-                    // Mostrar portada y metadatos inmediatamente desde la caché local,
-                    // sin esperar el próximo status poll del backend (~1s).
-                    ui.set_album_title(item_data.title.clone());
-                    ui.set_album_artist(item_data.artist.clone());
-                    ui.set_bg_cover(item_data.cover.clone());
-                    ui.set_player_cover(item_data.cover.clone());
-                    ui.set_current_track_title(item_data.title.clone());
-                    ui.set_current_track_artist(item_data.artist.clone());
-                    ui.set_current_screen(crate::ScreenState::Player);
-                    ui.set_is_playing(true);
-                }
-
-                let albums = state.library.albums.borrow().clone();
-                let playlists = state.library.playlists.borrow().clone();
-                if mode == api::BrowserMode::Albums {
-                    if target_idx >= 0 && (target_idx as usize) < albums.len() {
-                        if let Some(tracks) = &albums[target_idx as usize].tracks {
-                            let track_ids: Vec<String> = tracks.iter().map(|t| t.track_id.clone()).collect();
-                            std::thread::spawn(move || {
-                                let _ = api::send_queue(&api, track_ids);
-                                let _ = api::send_player_command_get(&api, "play");
-                            });
-                        }
-                    }
-                } else {
-                    // Modo Playlists: Fetch y Play (Estilo Python)
-                    if target_idx >= 0 && (target_idx as usize) < playlists.len() {
-                        if let Some(id) = playlists[target_idx as usize].id.clone() {
-                            std::thread::spawn(move || {
-                                if let Ok(track_ids) = api::fetch_playlist_tracks(&api, &id) {
-                                    let _ = api::send_queue(&api, track_ids);
-                                    let _ = api::send_player_command_get(&api, "play");
-                                }
-                            });
-                        }
-                    }
-                }
+                press_center(state, ui);
             } else {
                 log::info!("Interaccion: TAP Portada Lateral ({}) -> Snapping", slot);
                 if let Ok(mut mut_s) = state.interaction.swiper.try_borrow_mut() {
@@ -127,5 +84,77 @@ pub fn handle_touch_up(
     if dy > MODE_SWIPE_DY_MIN && dx.abs() < MODE_SWIPE_DX_MAX {
         log::info!("Interaccion: SWIPE DOWN -> Toggle Browser Mode");
         ui.invoke_toggle_browser_mode();
+    }
+}
+
+/// Reproduce el elemento central (misma acción que tap en la portada central).
+/// Reutilizado por el táctil y por el botón del encoder.
+pub fn press_center(state: &AppState, ui: &AppWindow) {
+    // Reproducción del elemento CENTRAL
+    let mode = *state.library.current_mode.borrow();
+    let target_idx = state.interaction.swiper.borrow().lib_offset + CENTER_INDEX;
+    let api = state.api_url.clone();
+
+    if let Some(item_data) = state.library.model.row_data(CENTER_INDEX as usize) {
+        log::info!("Player: Navigation to Center Item ({:?})", mode);
+        // Mostrar portada y metadatos inmediatamente desde la caché local,
+        // sin esperar el próximo status poll del backend (~1s).
+        ui.set_album_title(item_data.title.clone());
+        ui.set_album_artist(item_data.artist.clone());
+        ui.set_bg_cover(item_data.cover.clone());
+        ui.set_player_cover(item_data.cover.clone());
+        ui.set_current_track_title(item_data.title.clone());
+        ui.set_current_track_artist(item_data.artist.clone());
+        ui.set_current_screen(crate::ScreenState::Player);
+        ui.set_is_playing(true);
+    }
+
+    let albums = state.library.albums.borrow().clone();
+    let playlists = state.library.playlists.borrow().clone();
+    if mode == api::BrowserMode::Albums {
+        if target_idx >= 0 && (target_idx as usize) < albums.len() {
+            if let Some(tracks) = &albums[target_idx as usize].tracks {
+                let track_ids: Vec<String> = tracks.iter().map(|t| t.track_id.clone()).collect();
+                std::thread::spawn(move || {
+                    let _ = api::send_queue(&api, track_ids);
+                    let _ = api::send_player_command_get(&api, "play");
+                });
+            }
+        }
+    } else {
+        // Modo Playlists: Fetch y Play (Estilo Python)
+        if target_idx >= 0 && (target_idx as usize) < playlists.len() {
+            if let Some(id) = playlists[target_idx as usize].id.clone() {
+                std::thread::spawn(move || {
+                    if let Ok(track_ids) = api::fetch_playlist_tracks(&api, &id) {
+                        let _ = api::send_queue(&api, track_ids);
+                        let _ = api::send_player_command_get(&api, "play");
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Encoder: avanzar exactamente un slot (mismo mecanismo que tap lateral).
+/// Con acumulación sobre el target en curso: al girar varios clicks seguidos
+/// el movimiento se encadena en un vuelo fluido (se siente mejor con la rueda).
+pub fn step_slot(state: &AppState, dir: i32) {
+    if let Ok(mut s) = state.interaction.swiper.try_borrow_mut() {
+        let step = if dir > 0 { 1.0 } else { -1.0 };
+        let base = if s.is_moving {
+            (s.snap_target / s.spacing).round()
+        } else {
+            (s.offset_x / s.spacing).round()
+        };
+        s.snap_target = (base + step) * s.spacing;
+        s.is_moving = true;
+        s.velocity = 0.0;
+        log::info!(
+            "Encoder: giro {} (dir={}) -> snap_target {:.1}",
+            if dir > 0 { "derecha" } else { "izquierda" },
+            dir,
+            s.snap_target
+        );
     }
 }

@@ -1,7 +1,8 @@
 //! Sincronización del estado del reproductor con el servidor MPD.
 //!
-//! - `process_status_update`: procesa cada poll de status (cada 1s) → actualiza
-//!   metadata, botones (con check optimista), progress sync, y watchdog auto-play
+//! - `process_status_update`: procesa cada poll de status (1 s normal, 5 s en
+//!   streaming) → actualiza metadata, botones (con check optimista), progress
+//!   sync, portada y watchdog auto-play
 //! - `interpolate_progress`: entre polls, interpola la posición local para que
 //!   la barra de progreso avance suavemente (~60fps)
 //! - `check_inactivity_watchdog`: vuelve al Selector si el Player lleva 30s
@@ -13,9 +14,41 @@ use crate::api;
 use crate::app::state::AppState;
 use crate::ScreenState;
 
+/// Guarda la parte "de estado" de un poll sin tocar la UI.
+pub fn store_status(status: &api::PlayerStatus, state: &AppState) {
+    let audio_type = status
+        .audio_type()
+        .map(|kind| kind.trim().to_ascii_lowercase());
+    {
+        let mut current = state.playback.audio_type.borrow_mut();
+        if *current != audio_type {
+            log::info!(
+                "Audio: salida -> {}",
+                audio_type.as_deref().unwrap_or("desconocida")
+            );
+            *current = audio_type;
+        }
+    }
+
+    *state.playback.last_status.borrow_mut() = Some(status.clone());
+    *state.playback.playback_state.borrow_mut() =
+        status.state.clone().unwrap_or_else(|| "stop".into());
+}
+
 /// Procesa una actualización de estado del reproductor desde el hilo de polling.
 /// También carga la portada de la canción actual si es nueva.
 pub fn process_status_update(status: &api::PlayerStatus, state: &AppState, ui: &crate::AppWindow) {
+    // El watchdog necesita el estado anterior antes de guardar el nuevo.
+    let old_state = state.playback.playback_state.borrow().clone();
+    let old_cover = state
+        .playback
+        .last_status
+        .borrow()
+        .as_ref()
+        .and_then(|status| status.cover_thumb.as_ref().or(status.cover.as_ref()))
+        .cloned();
+    store_status(status, state);
+
     // Update Metadata
     ui.set_current_track_title(
         status
@@ -61,24 +94,35 @@ pub fn process_status_update(status: &api::PlayerStatus, state: &AppState, ui: &
     
     // Si ha cambiado la canción, reseteamos progreso visual inmediatamente
     let new_track_id = status.track_id.clone();
-    let mut last_id = state.playback.last_track_id.borrow_mut();
-    if new_track_id != *last_id {
+    let new_cover = status
+        .cover_thumb
+        .as_ref()
+        .or(status.cover.as_ref())
+        .cloned();
+    let track_changed = {
+        let mut last_id = state.playback.last_track_id.borrow_mut();
+        if new_track_id != *last_id {
+            *last_id = new_track_id;
+            true
+        } else {
+            false
+        }
+    };
+
+    if track_changed {
         log::info!("Sync: New track detected, resetting progress bar and loading cover");
         ui.set_progress_pos(0.0);
         ui.set_time_label("0:00".into());
-        *last_id = new_track_id;
+    }
 
-        // Cargar portada de la nueva canción y sincronizar fondo
-        if let Some(path) = status.cover_thumb.as_ref().or(status.cover.as_ref()) {
-            if let Ok(mut img_s) = state.library.image_state.try_borrow_mut() {
-                if let Some(cached) = img_s.cache.get(path) {
-                    ui.set_player_cover(cached.clone());
-                    ui.set_bg_cover(cached.clone());
-                } else if !img_s.loading.contains(path) {
-                    img_s.loading.insert(path.clone());
-                    state.library.loader.enqueue(path.clone());
-                }
-            }
+    // Cargar la portada si cambió la pista o la propia ruta (el backend puede
+    // rellenar cover/cover_thumb después del primer status de la canción).
+    if let Some(path) = new_cover {
+        if track_changed
+            || old_cover.as_deref() != Some(path.as_str())
+            || ui.get_player_cover().size().width == 0
+        {
+            apply_cover(&path, state, ui);
         }
     }
 
@@ -93,7 +137,6 @@ pub fn process_status_update(status: &api::PlayerStatus, state: &AppState, ui: &
     ui.set_time_label(slint::format!("{}:{:02}", mins, secs));
 
     // Watchdog: Automático a Player si empieza la música
-    let old_state = state.playback.playback_state.borrow().clone();
     let new_status_state = status.state.clone().unwrap_or_else(|| "stop".into());
 
     if new_status_state == "play" && old_state != "play" {
@@ -110,6 +153,120 @@ pub fn process_status_update(status: &api::PlayerStatus, state: &AppState, ui: &
     }
 
     *state.playback.playback_state.borrow_mut() = new_status_state;
+}
+
+/// Aplica una portada ya cacheada o la encola para cargarla, respetando que
+/// el fondo fullscreen no se cambie a mitad de un gesto.
+fn apply_cover(path: &str, state: &AppState, ui: &crate::AppWindow) {
+    let moving = state
+        .interaction
+        .swiper
+        .try_borrow()
+        .map(|swiper| swiper.is_moving)
+        .unwrap_or(false)
+        || state
+            .interaction
+            .touch
+            .try_borrow()
+            .map(|touch| touch.active)
+            .unwrap_or(false);
+
+    if let Ok(mut img_s) = state.library.image_state.try_borrow_mut() {
+        if let Some(cached) = img_s.cache.get(path).cloned() {
+            ui.set_player_cover(cached.clone());
+            if !moving {
+                ui.set_bg_cover(cached);
+            }
+        } else if !img_s.loading.contains(path) {
+            img_s.loading.insert(path.to_string());
+            state.library.loader.enqueue_front(path.to_string());
+        }
+    }
+}
+
+/// Portadas candidatas para la pista actual. Primero la del último status
+/// (streaming puede no estar en la biblioteca local) y después la del índice
+/// `track_id -> portada` de la librería.
+pub fn cover_candidates(state: &AppState) -> Vec<String> {
+    let mut covers = Vec::new();
+
+    if let Some(path) = state
+        .playback
+        .last_status
+        .borrow()
+        .as_ref()
+        .and_then(|status| status.cover_thumb.as_ref().or(status.cover.as_ref()))
+    {
+        covers.push(path.clone());
+    }
+
+    if let Some(path) = state
+        .playback
+        .last_track_id
+        .borrow()
+        .as_ref()
+        .and_then(|track_id| {
+            state
+                .library
+                .track_cover_by_id
+                .borrow()
+                .get(track_id)
+                .cloned()
+        })
+    {
+        if !covers.contains(&path) {
+            covers.push(path);
+        }
+    }
+
+    covers
+}
+
+/// Reaplica la portada actual desde la caché (p. ej. al despertar de standby).
+/// Si aún no está cargada, la encola y devuelve `false`.
+pub fn refresh_cover_from_cache(state: &AppState, ui: &crate::AppWindow) -> bool {
+    let covers = cover_candidates(state);
+    let Some(preferred) = covers.first().cloned() else {
+        return false;
+    };
+
+    let cached = state
+        .library
+        .image_state
+        .try_borrow()
+        .ok()
+        .and_then(|img_s| {
+            covers
+                .iter()
+                .find_map(|path| img_s.cache.get(path).cloned())
+        });
+    let Some(cover) = cached else {
+        if let Ok(mut img_s) = state.library.image_state.try_borrow_mut() {
+            if !img_s.loading.contains(&preferred) {
+                img_s.loading.insert(preferred.clone());
+                state.library.loader.enqueue_front(preferred);
+            }
+        }
+        return false;
+    };
+
+    ui.set_player_cover(cover.clone());
+    let moving = state
+        .interaction
+        .swiper
+        .try_borrow()
+        .map(|s| s.is_moving)
+        .unwrap_or(false)
+        || state
+            .interaction
+            .touch
+            .try_borrow()
+            .map(|t| t.active)
+            .unwrap_or(false);
+    if !moving {
+        ui.set_bg_cover(cover);
+    }
+    true
 }
 
 /// Comprueba la inactividad y vuelve al selector si corresponde (30s timeout).

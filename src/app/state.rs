@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,6 +61,23 @@ pub struct PlaybackState {
     pub last_sync_pos: Rc<RefCell<f32>>,
     pub last_sync_dur: Rc<RefCell<f32>>,
     pub last_sync_time: Rc<RefCell<Instant>>,
+    // Salida de audio actual ("streaming", "usb", "bluetooth"...) y último status
+    // completo (se aplica al despertar del modo de bajo consumo).
+    pub audio_type: Rc<RefCell<Option<String>>>,
+    pub last_status: Rc<RefCell<Option<api::PlayerStatus>>>,
+}
+
+/// Estado del modo de bajo consumo (logo a pantalla completa en streaming).
+#[derive(Clone)]
+pub struct PowerState {
+    /// true = logo estático visible, tick lento y sin refresco continuo.
+    pub standby: Rc<RefCell<bool>>,
+    /// El usuario ya despertó la UI mientras seguía en streaming. Evita que el
+    /// tick vuelva a congelarla hasta que la salida deje de ser "streaming".
+    pub manual_override: Rc<RefCell<bool>>,
+    /// Copia atómica de `standby` para que el hilo de polling de `/status`
+    /// pueda bajar de 1 s a 5 s sin tocar el estado no-Send de la UI.
+    pub low_power: Arc<AtomicBool>,
 }
 
 /// Estado global que agrupa los sub-estados.
@@ -68,6 +86,7 @@ pub struct AppState {
     pub interaction: InteractionState,
     pub library: LibraryState,
     pub playback: PlaybackState,
+    pub power: PowerState,
     pub api_url: String,
 }
 
@@ -135,6 +154,13 @@ impl AppState {
                 last_sync_pos: Rc::new(RefCell::new(0.0f32)),
                 last_sync_dur: Rc::new(RefCell::new(1.0f32)),
                 last_sync_time: Rc::new(RefCell::new(Instant::now())),
+                audio_type: Rc::new(RefCell::new(None)),
+                last_status: Rc::new(RefCell::new(None)),
+            },
+            power: PowerState {
+                standby: Rc::new(RefCell::new(false)),
+                manual_override: Rc::new(RefCell::new(false)),
+                low_power: Arc::new(AtomicBool::new(false)),
             },
             api_url,
         };

@@ -57,3 +57,9 @@ pub const WINDOW_SHIFT_THRESHOLD: i32 = 1;      // renovación fina: cada paso r
 // Swiper slots configuration
 pub const VISIBLE_SLOTS: i32 = 9;
 pub const CENTER_INDEX: i32 = VISIBLE_SLOTS / 2;
+
+// Modo de bajo consumo con salida "streaming"
+pub const TICK_NORMAL_MS: u64 = 16;            // ~60 fps para animaciones/progreso
+pub const TICK_STANDBY_MS: u64 = 250;          // logo estático: solo eventos/status
+pub const STATUS_POLL_NORMAL_MS: u64 = 1000;   // USB/Bluetooth: como antes
+pub const STATUS_POLL_STREAMING_MS: u64 = 5000; // modo espera: 1 poll / 5 s

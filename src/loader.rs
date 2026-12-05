@@ -82,6 +82,13 @@ impl ImageLoader {
             q.push_back(p);
         }
     }
+
+    /// Vacía la cola pendiente y devuelve los paths descartados para que el
+    /// llamante pueda limpiar su registro de imágenes en carga.
+    pub fn clear_pending(&self) -> Vec<String> {
+        let mut q = self.queue.lock().unwrap();
+        q.drain(..).collect()
+    }
 }
 
 impl Drop for ImageLoader {
